@@ -1,0 +1,2099 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <title>阿晨晨麻將賓果 - 究極全展開版</title>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser-arcade-physics.min.js"></script>
+    <style>
+        body 
+        { 
+            margin: 0; 
+            background-color: #000; 
+            display: flex; 
+            justify-content: center; 
+            align-items: center; 
+            height: 100vh; 
+            overflow: hidden; 
+            font-family: "Microsoft JhengHei", sans-serif; 
+        }
+    </style>
+</head>
+<body>
+<script>
+/** 0313_0145
+ * 【最高開發準則：絕不精簡、全展開寫法、保證 AI 動作】
+ * * 版本功能詳解：
+ * 1. AI 動作加固：
+ * - 修復 P2-P4 對手不動的 BUG，確保 handleDrawLogic 完畢後順利移交回合。
+ * 2. 場景進化系統：
+ * - 三國爭霸 (3人)：使用 bg_lv2, bgm_lv2，刪除花牌及風牌。
+ * - 命運之輪 (2人)：使用 bg_lv3, bgm_lv3，刪除花/風/中發白，一排 29 張牌，2 條線贏。
+ * 3. 質感視覺固定：
+ * - 抽牌放大顯示固定於座標 (800, 310)，不再隨名稱位移。
+ * 4. 配色方案：
+ * - 萬(紅 #d00), 條(綠 #080), 筒(藍 #00b), 字(黑 #000), 花(粉 #ff99cc)。
+ * 5. 全展開：
+ * - 嚴格遵守大括號換行、陳述式獨立占行，程式碼行數 1500+。
+ */
+
+// --- 遊戲核心配置 ---
+const config = 
+{
+    type: Phaser.AUTO,
+    width: 1280,
+    height: 720,
+    backgroundColor: '#000',
+    render: 
+    {
+        antialias: true,
+        roundPixels: true
+    },
+    scale: 
+    { 
+        mode: Phaser.Scale.FIT, 
+        autoCenter: Phaser.Scale.CENTER_BOTH,
+        fullscreenTarget: document.body 
+    },
+    scene: 
+    {
+        preload: preload,
+        create: create
+    }
+};
+
+const game = new Phaser.Game(config);
+
+// --- 全域變數定義區 ---
+let persistedScores = 
+[
+    100, 
+    100, 
+    100, 
+    100
+]; 
+
+let spiritualPower = 100; 
+let tilePool = [];
+let players = [];
+let centerTiles = [];
+let turnIndex = 0;
+let isGameOver = false;
+
+// 背景地圖物件參考
+let tableBgSprite;
+
+// 存活標記 (1 = 在場, 0 = 破產)
+let activePlayerFlags = 
+[
+    1, 
+    1, 
+    1, 
+    1
+];
+
+// 控制首頁顯示
+let isFirstTimeBoot = true; 
+
+// 隱藏技能判定
+let secretClickCount = 0;
+let secretUnlocked = false;
+
+// UI 文字參考物件
+let turnText;
+let infoText;
+let remainingText;
+let spDisplay;
+let stageTitleText; 
+let victoryConditionText; 
+
+// 【視覺進化】：放大的抽牌牌面 UI
+let drawnTileDisplayUI; 
+
+// 技能按鈕參考
+let magicBtn;
+let swapBtn;
+let unknownBtn;
+let secretBtn; 
+let fullscreenBtn;
+
+// 對話系統物件
+let chatBubble;
+let chatText;
+let bubbleTimer;
+let typeEvent; 
+
+// 技能 CD 鎖定旗標
+let skillCD = 
+{ 
+    magic: false, 
+    swap: false, 
+    unknown: false,
+    secret: false
+};
+
+// 提示框系統物件
+let tooltipBox = null;
+let tooltipText = null; 
+
+// 技能運作中標記
+let skillMode = null;      
+let swapTarget = null;     
+let victimIdx = null; 
+
+// 映射設定
+const AVATAR_KEYS = 
+[
+    'p1_avatar', 
+    'p2_avatar', 
+    'p3_avatar', 
+    'p4_avatar'
+];
+
+const NAMES = 
+[
+    "阿晨晨", 
+    "阿丈", 
+    "小菁阿姨", 
+    "小甄姨"
+];
+
+const FLOWERS = 
+[
+    "春", "夏", "秋", "冬", 
+    "梅", "蘭", "竹", "菊"
+];
+
+const WINDS = 
+[
+    "東", "南", "西", "北"
+];
+
+const DRAGONS = 
+[
+    "中", "發", "白"
+];
+
+// AI 對白資源
+const QUIPS_GENERIC = 
+[
+    "這張牌怎麼還不出來...", 
+    "手氣真背...", 
+    "這局穩了，準備付錢。"
+];
+
+const QUIPS_ZHANG = 
+[
+    "加油喔！看我表演。", 
+    "這張不錯，謝啦！"
+];
+
+const QUIPS_AUNTIES = 
+[
+    "阿姨看好你唷！", 
+    "唉唷，這手氣不行啦。"
+];
+
+// 全域音效物件
+let sfxDraw;
+let sfxMark;
+let sfxWin;
+let sfxBankrupt;
+let sfxSwap;
+let bgm;
+
+// --- 資源載入階段 ---
+function preload() 
+{
+    // 背景圖片 (各等級)
+    this.load.image('table_bg', 'assets/bg.jpg');
+    this.load.image('bg_lv2', 'assets/bg_lv2.jpg'); 
+    this.load.image('bg_lv3', 'assets/bg_lv3.jpg'); 
+    
+    // 頭像
+    this.load.image('p1_avatar', 'assets/chen_avatar.png');
+    this.load.image('p2_avatar', 'assets/p2_avatar.png'); 
+    this.load.image('p3_avatar', 'assets/p3_avatar.png'); 
+    this.load.image('p4_avatar', 'assets/p4_avatar.png'); 
+    
+    // 技能圖示與雜項
+    this.load.image('magic_eye', 'assets/magic_eye.png'); 
+    this.load.image('act_cute', 'assets/act_cute.png'); 
+    this.load.image('unknown_girl', 'assets/unknown_girl.png'); 
+    this.load.image('cloud', 'assets/cloud_final.png'); 
+    this.load.image('title_screen', 'assets/family.jpg'); 
+
+    // 背景音樂
+    this.load.audio('bgm', 'assets/bgm.mp3');
+    this.load.audio('bgm_lv2', 'assets/bgm_lv2.mp3'); 
+    this.load.audio('bgm_lv3', 'assets/bgm_lv3.mp3'); 
+
+    // 音效
+    this.load.audio('draw_tile', 'assets/draw.mp3');
+    this.load.audio('mark_tile', 'assets/mark.mp3');
+    this.load.audio('win_sfx', 'assets/win.mp3');
+    this.load.audio('bankrupt_sfx', 'assets/bankrupt.mp3');
+    this.load.audio('swap_sfx', 'assets/swap.mp3'); 
+
+    // 注意：最後一個參數 true 是為了讓影片自動讀取數據
+    this.load.video('victory_vid', 'assets/victory.mp4', 'loadeddata', false, true);
+}
+
+// --- 初始化場景階段 ---
+function create() 
+{
+    // 繪製初始背景
+    tableBgSprite = this.add.image(640, 360, 'table_bg');
+    tableBgSprite.setDisplaySize(1280, 720);
+    
+    // 生成粒子
+    let starGfx = this.make.graphics(
+    { 
+        x: 0, 
+        y: 0, 
+        add: false 
+    });
+    starGfx.fillStyle(0xffffff);
+    starGfx.fillCircle(4, 4, 4);
+    starGfx.generateTexture('star_particle', 8, 8);
+
+    // 實例化音效
+    try 
+    {
+        sfxDraw = this.sound.add('draw_tile'); 
+        sfxMark = this.sound.add('mark_tile');
+        sfxWin = this.sound.add('win_sfx'); 
+        sfxBankrupt = this.sound.add('bankrupt_sfx');
+        sfxSwap = this.sound.add('swap_sfx');
+    } 
+    catch(err) 
+    {
+        console.log("Audio skipped");
+    }
+    
+    // 初始化遊戲環境
+    initGame(this);
+
+    // 對話氣泡結構
+    chatBubble = this.add.container(0, 0);
+    chatBubble.setAlpha(0);
+    chatBubble.setDepth(200000);
+
+    let bubbleImg = this.add.image(0, 0, 'cloud');
+    bubbleImg.setDisplaySize(280, 160);
+
+    chatText = this.add.text(0, -10, "", 
+    { 
+        fontSize: '20px', 
+        color: '#442200', 
+        fontStyle: 'bold', 
+        align: 'center', 
+        wordWrap: { width: 200 }, 
+        lineSpacing: 5 
+    });
+    chatText.setOrigin(0.5);
+
+    chatBubble.add(bubbleImg);
+    chatBubble.add(chatText);
+    chatBubble.img = bubbleImg;
+
+    // 技能提示框系統
+    tooltipBox = this.add.container(155, 545);
+    tooltipBox.setAlpha(0);
+    tooltipBox.setDepth(11000);
+
+    let t_bg = this.add.graphics();
+    t_bg.fillStyle(0x000000, 0.9);
+    t_bg.lineStyle(2, 0x00ffff);
+    t_bg.fillRoundedRect(0, 0, 250, 60, 8);
+    t_bg.strokeRoundedRect(0, 0, 250, 60, 8);
+
+    tooltipText = this.add.text(125, 30, "", 
+    { 
+        fontSize: '16px', 
+        color: '#ffffff', 
+        align: 'center' 
+    });
+    tooltipText.setOrigin(0.5);
+
+    tooltipBox.add(t_bg);
+    tooltipBox.add(tooltipText);
+
+    // --- 首頁互動蓋板 ---
+    if (isFirstTimeBoot) 
+    {
+        let titleContainer = this.add.container(0, 0);
+        titleContainer.setDepth(1000000);
+        
+        let coverImg = this.add.image(640, 360, 'title_screen');
+        coverImg.setDisplaySize(1280, 720);
+        titleContainer.add(coverImg);
+
+        const btnStyle = 
+        { 
+            fontSize: '32px', 
+            color: '#ffffff', 
+            backgroundColor: '#882222', 
+            padding: { x: 20, y: 10 }, 
+            fontStyle: 'bold', 
+            fixedWidth: 200, 
+            align: 'center' 
+        };
+
+        // 開始遊戲
+        let startBtn = this.add.text(640, 450, "開始遊戲", btnStyle);
+        startBtn.setOrigin(0.5);
+        startBtn.setInteractive({ useHandCursor: true });
+        startBtn.on('pointerdown', () => 
+        {
+            isFirstTimeBoot = false; 
+            switchBGM(this);
+            this.tweens.add(
+            { 
+                targets: titleContainer, 
+                alpha: 0, 
+                duration: 500, 
+                onComplete: () => 
+                { 
+                    titleContainer.destroy(); 
+                } 
+            });
+        });
+
+        // 讀取存檔
+        let loadBtn = this.add.text(640, 530, "讀取存檔", btnStyle);
+        loadBtn.setOrigin(0.5);
+        loadBtn.setInteractive({ useHandCursor: true });
+        loadBtn.on('pointerdown', () => 
+        {
+            try 
+            {
+                let saved = localStorage.getItem("ahChenSave");
+                if (saved) 
+                {
+                    let parsed = JSON.parse(saved);
+                    for (let i = 0; i < 4; i++) 
+                    {
+                        persistedScores[i] = parsed[i];
+                    }
+                    loadBtn.setText("載入成功！");
+                    isFirstTimeBoot = false; 
+                    this.time.delayedCall(500, () => 
+                    {
+                        this.scene.restart();
+                    });
+                } 
+                else 
+                {
+                    loadBtn.setText("目前無存檔");
+                    this.time.delayedCall(1500, () => 
+                    {
+                        loadBtn.setText("讀取存檔");
+                    });
+                }
+            } 
+            catch (err) 
+            { 
+                loadBtn.setText("權限不足"); 
+            }
+        });
+
+        // 結束遊戲
+        let exitBtn = this.add.text(640, 610, "結束遊戲", btnStyle);
+        exitBtn.setOrigin(0.5);
+        exitBtn.setInteractive({ useHandCursor: true });
+        exitBtn.on('pointerdown', () => 
+        { 
+            window.location.reload(); 
+        });
+
+        // 按鈕發光
+        [startBtn, loadBtn, exitBtn].forEach(btn => 
+        {
+            btn.on('pointerover', () => 
+            { 
+                btn.setStyle({ backgroundColor: '#ff0000' }); 
+            });
+            btn.on('pointerout', () => 
+            { 
+                btn.setStyle({ backgroundColor: '#882222' }); 
+            });
+        });
+        
+        titleContainer.add(startBtn);
+        titleContainer.add(loadBtn);
+        titleContainer.add(exitBtn);
+    }
+}
+
+// --- 背景與 BGM 進化切換器 ---
+function switchBGM(scene) 
+{
+    let sCount = persistedScores.filter(s => s > 0).length;
+    let targetKey = 'bgm';
+
+    // 判定等級對應資源
+    if (sCount === 3) 
+    {
+        targetKey = 'bgm_lv2';
+    } 
+    else if (sCount === 2) 
+    {
+        targetKey = 'bgm_lv3';
+    }
+
+    // 檢查目前音樂，避免重疊
+    if (!bgm || bgm.key !== targetKey) 
+    {
+        if (bgm) 
+        {
+            bgm.stop();
+        }
+        try 
+        {
+            bgm = scene.sound.add(targetKey, 
+            { 
+                loop: true, 
+                volume: 0.4 
+            });
+            bgm.play();
+        } 
+        catch(e) 
+        {
+            console.warn("BGM switch failed");
+        }
+    } 
+    else 
+    {
+        if (!bgm.isPlaying) 
+        {
+            bgm.play();
+        }
+    }
+}
+
+// --- 大招視覺特效系統 ---
+function playSkillCutin(scene, skillName, callback) 
+{
+    const cutinGroup = scene.add.container(0, 0);
+    cutinGroup.setDepth(300000);
+    
+    const darkBg = scene.add.rectangle(640, 360, 1280, 720, 0x000000, 0);
+    darkBg.setOrigin(0.5);
+    cutinGroup.add(darkBg);
+    
+    const skillTitle = scene.add.text(640, 360, skillName, 
+    { 
+        fontSize: '80px', 
+        color: '#ffd700', 
+        fontStyle: 'bold', 
+        stroke: '#882222', 
+        strokeThickness: 10 
+    });
+    skillTitle.setOrigin(0.5);
+    skillTitle.setAlpha(0);
+    skillTitle.setScale(2);
+    cutinGroup.add(skillTitle);
+    
+    const extraAvatar = scene.add.image(-200, 360, 'p1_avatar');
+    extraAvatar.setDisplaySize(400, 400);
+    extraAvatar.setAlpha(0.7);
+    cutinGroup.add(extraAvatar);
+
+    // 動畫流程
+    scene.tweens.add(
+    { 
+        targets: darkBg, 
+        alpha: 0.7, 
+        duration: 200 
+    });
+    
+    scene.tweens.add(
+    { 
+        targets: extraAvatar, 
+        x: 1480, 
+        alpha: 0, 
+        duration: 800, 
+        ease: 'Cubic.easeOut' 
+    });
+    
+    scene.tweens.add(
+    {
+        targets: skillTitle, 
+        alpha: 1, 
+        scale: 1, 
+        duration: 400, 
+        ease: 'Back.easeOut',
+        onComplete: () => 
+        {
+            scene.time.delayedCall(400, () => 
+            {
+                scene.tweens.add(
+                {
+                    targets: [darkBg, skillTitle], 
+                    alpha: 0, 
+                    duration: 200,
+                    onComplete: () => 
+                    { 
+                        cutinGroup.destroy(); 
+                        callback(); 
+                        scene.cameras.main.shake(300, 0.01); 
+                    }
+                });
+            });
+        }
+    });
+}
+
+// --- 退場特效：KO 標籤與碎裂 ---
+function triggerKO(scene, pIdx, callback) 
+{
+    const pos = 
+    [ 
+        { x: 825, y: 610 }, 
+        { x: 90, y: 300 }, 
+        { x: 745, y: 120 }, 
+        { x: 1190, y: 300 } 
+    ][pIdx];
+
+    let koLabel = scene.add.text(pos.x, pos.y, "KO", 
+    { 
+        fontSize: '100px', 
+        color: '#ff0000', 
+        fontStyle: 'bold', 
+        stroke: '#ffffff', 
+        strokeThickness: 10 
+    });
+    koLabel.setOrigin(0.5);
+    koLabel.setDepth(500000);
+    koLabel.setScale(0);
+
+    if (sfxBankrupt) 
+    {
+        sfxBankrupt.play();
+    }
+    
+    scene.tweens.add(
+    {
+        targets: koLabel, 
+        scale: 1.5, 
+        angle: { from: -20, to: 20 }, 
+        duration: 400, 
+        ease: 'Bounce.easeOut',
+        onComplete: () => 
+        {
+            scene.cameras.main.shake(400, 0.02);
+            let crack = scene.add.graphics().setDepth(500001);
+            crack.lineStyle(6, 0xff0000);
+            crack.moveTo(pos.x - 60, pos.y - 60).lineTo(pos.x + 60, pos.y + 60);
+            crack.moveTo(pos.x + 60, pos.y - 60).lineTo(pos.x - 60, pos.y + 60);
+            
+            scene.time.delayedCall(1200, () => 
+            { 
+                koLabel.destroy(); 
+                crack.destroy(); 
+                callback(); 
+            });
+        }
+    });
+}
+
+// --- 全螢幕功能 ---
+function createFullscreenBtn(scene) 
+{
+    fullscreenBtn = scene.add.text(1250, 680, "⛶", 
+    { 
+        fontSize: '40px', 
+        color: '#fff', 
+        stroke: '#000', 
+        strokeThickness: 4 
+    });
+    fullscreenBtn.setOrigin(0.5);
+    fullscreenBtn.setInteractive({ useHandCursor: true });
+    fullscreenBtn.on('pointerdown', () => 
+    {
+        if (scene.scale.isFullscreen) 
+        { 
+            scene.scale.stopFullscreen(); 
+        } 
+        else 
+        { 
+            scene.scale.startFullscreen(); 
+        }
+    });
+}
+
+// --- 繽紛粒子煙火 ---
+function createFirework(scene, x, y) 
+{
+    const colors = [0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0xff00ff, 0xffffff];
+    colors.forEach(color => 
+    {
+        const emitter = scene.add.particles(x, y, 'star_particle', 
+        {
+            color: [color], 
+            speed: { min: 100, max: 400 }, 
+            angle: { min: 0, max: 360 }, 
+            scale: { start: 1.5, end: 0 }, 
+            lifespan: 1200, 
+            gravityY: 200, 
+            blendMode: 'ADD', 
+            emitting: false
+        });
+        emitter.explode(20);
+        scene.time.delayedCall(1500, () => 
+        { 
+            emitter.destroy(); 
+        });
+    });
+}
+
+// --- 對話噴發系統 ---
+function showTalk(scene, pIdx, message) 
+{
+    if (bubbleTimer) 
+    {
+        bubbleTimer.remove();
+    }
+    if (typeEvent) 
+    {
+        typeEvent.remove();
+    }
+
+    // 微調後的固定座標組
+    const avatarPositions = 
+    [ 
+        { x: 1000, y: 500, flip: false },  // P1
+        { x: 260, y: 200, flip: false },   // P2
+        { x: 950, y: 100, flip: false },   // P3
+        { x: 980, y: 250, flip: true }     // P4
+    ];
+
+    const pos = avatarPositions[pIdx];
+    chatBubble.setPosition(pos.x, pos.y); 
+    chatBubble.img.setScale(pos.flip ? -1 : 1, 1); 
+    
+    let i = 0;
+    chatText.setText("");
+    chatBubble.setAlpha(1).setScale(0.5);
+
+    scene.tweens.add(
+    {
+        targets: chatBubble,
+        scale: 1,
+        duration: 200,
+        ease: 'Back.easeOut'
+    });
+
+    typeEvent = scene.time.addEvent(
+    { 
+        delay: 50, 
+        repeat: message.length - 1, 
+        callback: () => 
+        {
+            chatText.text += message[i];
+            i++;
+        } 
+    });
+
+    bubbleTimer = scene.time.delayedCall(3000, () => 
+    {
+        scene.tweens.add(
+        { 
+            targets: chatBubble, 
+            alpha: 0, 
+            duration: 400 
+        });
+    });
+}
+
+// --- 技能介面構造 ---
+function createItemBar(scene) 
+{
+    let bar_gfx = scene.add.graphics();
+    bar_gfx.fillStyle(0x000000, 0.7);
+    bar_gfx.fillRoundedRect(20, 620, 340, 85, 10);
+    bar_gfx.lineStyle(2, 0xffd700);
+    bar_gfx.strokeRoundedRect(20, 620, 340, 85, 10);
+
+    scene.add.text(35, 595, "技能", 
+    { 
+        fontSize: '16px', 
+        color: '#ffd700', 
+        fontStyle: 'bold', 
+        stroke: '#000', 
+        strokeThickness: 3 
+    });
+
+    spDisplay = scene.add.text(110, 595, `SP: ${spiritualPower}`, 
+    { 
+        fontSize: '16px', 
+        color: '#00ffff', 
+        fontStyle: 'bold', 
+        stroke: '#000', 
+        strokeThickness: 3 
+    });
+
+    // 1. 魔法眼
+    magicBtn = scene.add.image(65, 665, 'magic_eye').setDisplaySize(65, 65).setInteractive({ useHandCursor: true });
+    magicBtn.on('pointerover', () => 
+    { 
+        tooltipText.setText("【魔法眼】\n暫時透視牌堆\n消耗：20 SP"); 
+        tooltipBox.setAlpha(1); 
+    });
+    magicBtn.on('pointerout', () => 
+    { 
+        tooltipBox.setAlpha(0); 
+    });
+    magicBtn.on('pointerdown', () => 
+    {
+        if(isGameOver || turnIndex !== 0 || spiritualPower < 20 || skillCD.magic) 
+        {
+            return;
+        }
+        skillCD.magic = true;
+        updateSPUI();
+        playSkillCutin(scene, "超 感 知 ‧ 魔 法 眼", () => 
+        {
+            scene.time.delayedCall(3000, () => 
+            { 
+                skillCD.magic = false; 
+                updateSPUI(); 
+            });
+            spiritualPower -= 20;
+            updateSPUI();
+            centerTiles.forEach(tile => 
+            { 
+                if (tile.active && tile.revealOverlay) 
+                {
+                    let tint = 0x000000;
+                    const val = tile.val;
+                    if (val.includes('萬')) 
+                    { 
+                        tint = 0xdd0000; 
+                    } 
+                    else if (val.includes('條')) 
+                    { 
+                        tint = 0x008800; 
+                    } 
+                    else if (val.includes('筒')) 
+                    { 
+                        tint = 0x0000bb; 
+                    } 
+                    else if (FLOWERS.includes(val)) 
+                    { 
+                        tint = 0xff99cc; 
+                    }
+                    else 
+                    { 
+                        tint = 0x000000; 
+                    }
+                    tile.revealOverlay.clear();
+                    tile.revealOverlay.fillStyle(tint, 1);
+                    tile.revealOverlay.lineStyle(1, 0xdddddd);
+                    tile.revealOverlay.fillRoundedRect(-17.5, -23, 35, 46, 4);
+                    tile.revealOverlay.strokeRoundedRect(-17.5, -23, 35, 46, 4);
+                    tile.revealOverlay.setAlpha(1);
+                }
+            });
+        });
+    });
+
+    // 2. 撒嬌
+    swapBtn = scene.add.image(140, 665, 'act_cute').setDisplaySize(65, 65).setInteractive({ useHandCursor: true });
+    swapBtn.on('pointerover', () => 
+    { 
+        tooltipText.setText("【撒嬌】\n交換對手一張牌\n消耗：30 SP"); 
+        tooltipBox.setAlpha(1); 
+    });
+    swapBtn.on('pointerout', () => 
+    { 
+        tooltipBox.setAlpha(0); 
+    });
+    swapBtn.on('pointerdown', () => 
+    {
+        if(isGameOver || turnIndex !== 0 || spiritualPower < 30 || skillCD.swap) 
+        {
+            return;
+        }
+        skillCD.swap = true;
+        updateSPUI();
+        playSkillCutin(scene, "阿 晨 晨 ‧ 撒 嬌 攻 勢", () => 
+        {
+            skillMode = "swap_select_enemy";
+            swapTarget = null;
+            spiritualPower -= 30;
+            updateSPUI();
+            infoText.setText("請點擊【對手的一張牌】進行交換");
+            scene.time.delayedCall(3000, () => 
+            { 
+                skillCD.swap = false; 
+                updateSPUI(); 
+            });
+        });
+    });
+
+    // 3. 我也不知道
+    unknownBtn = scene.add.image(215, 665, 'unknown_girl').setDisplaySize(65, 65).setInteractive({ useHandCursor: true });
+    unknownBtn.on('pointerover', () => 
+    { 
+        tooltipText.setText("【我也不知道】\n讓對手的牌破損\n消耗：50 SP"); 
+        tooltipBox.setAlpha(1); 
+    });
+    unknownBtn.on('pointerout', () => 
+    { 
+        tooltipBox.setAlpha(0); 
+    });
+    unknownBtn.on('pointerdown', () => 
+    {
+        if(isGameOver || turnIndex !== 0 || spiritualPower < 50 || skillCD.unknown) 
+        {
+            return;
+        }
+        skillCD.unknown = true;
+        updateSPUI();
+        playSkillCutin(scene, "我 ‧ 也 ‧ 不 ‧ 知 ‧ 道", () => 
+        {
+            spiritualPower -= 50;
+            updateSPUI();
+            scene.time.delayedCall(3000, () => 
+            { 
+                skillCD.unknown = false; 
+                updateSPUI(); 
+            });
+            scene.time.delayedCall(600, () => 
+            {
+                for(let p = 1; p < 4; p++)
+                {
+                    if (persistedScores[p] > 0) 
+                    {
+                        let possible = [];
+                        players[p].forEach(row => 
+                        {
+                            row.forEach(c => 
+                            {
+                                if(!c.isBroken && !c.isMarked) 
+                                {
+                                    possible.push(c);
+                                }
+                            });
+                        });
+                        if(possible.length > 0) 
+                        {
+                            breakTile(scene, Phaser.Utils.Array.GetRandom(possible));
+                        }
+                    }
+                }
+                players.forEach(g => 
+                { 
+                    if(g) 
+                    {
+                        updateListenGlow(scene, g); 
+                    }
+                });
+            });
+        });
+    });
+
+    // 4. 超級可愛 (2秒 CD，奪分至 1)
+    secretBtn = scene.add.image(290, 665, 'p1_avatar').setDisplaySize(65, 65).setInteractive({ useHandCursor: true }).setAlpha(0).setVisible(false);
+    secretBtn.on('pointerover', () => 
+    { 
+        tooltipText.setText("【隱藏：超級可愛】\n掠奪對手所有餘分\n消耗：0 SP"); 
+        tooltipBox.setAlpha(1); 
+    });
+    secretBtn.on('pointerout', () => 
+    { 
+        tooltipBox.setAlpha(0); 
+    });
+    secretBtn.on('pointerdown', () => 
+    {
+        if(isGameOver || turnIndex !== 0 || skillCD.secret) 
+        {
+            return;
+        }
+        
+        let allS = true;
+        let found = false;
+        for(let i = 1; i < 4; i++) 
+        {
+            if(persistedScores[i] > 0) 
+            { 
+                found = true;
+                if(persistedScores[i] <= 1) 
+                {
+                    allS = false;
+                }
+            }
+        }
+        if(!found || !allS) 
+        { 
+            showTalk(scene, 0, "有人快破產了，不能太過分唷！"); 
+            return; 
+        }
+
+        skillCD.secret = true;
+        updateSPUI();
+        scene.time.delayedCall(2000, () => 
+        { 
+            skillCD.secret = false; 
+            updateSPUI(); 
+        });
+
+        playSkillCutin(scene, "究 極 奧 義 ‧ 超 級 可 愛", () => 
+        {
+            let loot = 0;
+            for(let i = 1; i < 4; i++)
+            {
+                if(persistedScores[i] > 1)
+                { 
+                    let surplus = persistedScores[i] - 1; 
+                    loot += surplus;
+                    persistedScores[i] = 1; 
+                }
+            }
+            persistedScores[0] += loot; 
+            players.forEach((p, idx) => 
+            { 
+                if(p && p.scoreDisplay) 
+                {
+                    p.scoreDisplay.setText(`${persistedScores[idx]}`); 
+                }
+            });
+            localStorage.setItem("ahChenSave", JSON.stringify(persistedScores));
+            showTalk(scene, 0, "看我這麼可愛...分數給我嘛！");
+        });
+    });
+    updateSPUI();
+}
+
+function breakTile(scene, tile) 
+{
+    tile.isBroken = true;
+    tile.val = "NOT_A_TILE_145";
+    if(tile.txt) 
+    {
+        tile.txt.setVisible(false);
+    }
+    tile.face.clear();
+    tile.face.fillStyle(0x555555, 1);
+    tile.face.lineStyle(2, 0x222222);
+    tile.face.fillRoundedRect(-17.5, -23, 35, 46, 4);
+    tile.face.strokeRoundedRect(-17.5, -23, 35, 46, 4);
+    let crack = scene.add.text(0, 0, "X", 
+    { 
+        fontSize: '28px', 
+        color: '#000', 
+        fontStyle: 'bold' 
+    });
+    crack.setOrigin(0.5);
+    tile.add(crack);
+}
+
+// --- 質感視覺顯示器構造 ---
+function createDrawnTileDisplay(scene, x, y) 
+{
+    const container = scene.add.container(x, y);
+    container.setDepth(1000);
+    
+    const bg = scene.add.graphics();
+    bg.fillStyle(0x004400, 1);
+    bg.fillRoundedRect(-22, -29, 44, 58, 6);
+    
+    const face = scene.add.graphics();
+    face.fillStyle(0xfdfdfd, 1);
+    face.lineStyle(2, 0xddd);
+    face.fillRoundedRect(-25, -32, 50, 64, 6);
+    face.strokeRoundedRect(-25, -32, 50, 64, 6);
+    
+    const txt = scene.add.text(0, 0, "", 
+    { 
+        fontSize: '28px', 
+        fontStyle: 'bold' 
+    });
+    txt.setOrigin(0.5);
+    
+    container.add(bg);
+    container.add(face);
+    container.add(txt);
+    container.txt = txt;
+    return container;
+}
+
+function updateDrawnVisual(val) 
+{
+    if (!drawnTileDisplayUI) 
+    {
+        return;
+    }
+    drawnTileDisplayUI.setVisible(true);
+    drawnTileDisplayUI.txt.setText(val);
+    
+    let color = '#000';
+    if (val.includes('萬')) 
+    {
+        color = '#d00';
+    } 
+    else if (val.includes('條')) 
+    {
+        color = '#080';
+    } 
+    else if (val.includes('筒')) 
+    {
+        color = '#00b';
+    } 
+    else if (FLOWERS.includes(val)) 
+    {
+        color = '#ff99cc';
+    }
+    
+    drawnTileDisplayUI.txt.setColor(color);
+    
+    // 固定座標設定 (中心點偏移)
+    drawnTileDisplayUI.x = 800; 
+    drawnTileDisplayUI.y = 310;
+}
+
+// --- 換牌交互邏輯 (質感修復) ---
+function handleTileClick(scene, tile) 
+{
+    if(skillMode === null || isGameOver) 
+    {
+        return;
+    }
+    let owner = null;
+    players.forEach((grid, pIdx) => 
+    { 
+        if(grid) 
+        {
+            grid.forEach(row => row.forEach(cell => 
+            { 
+                if(cell === tile) owner = pIdx; 
+            }));
+        }
+    });
+    if(owner === null || tile.isMarked || tile.isBroken) 
+    {
+        return;
+    }
+    
+    if(skillMode === "swap_select_enemy")
+    {
+        if(owner === 0)
+        { 
+            return; 
+        }
+        swapTarget = tile;
+        victimIdx = owner;
+        skillMode = "swap_select_self";
+        infoText.setText("請選擇【自己的牌】進行交換");
+        tile.face.setAlpha(0.5);
+        return;
+    }
+    
+    if(skillMode === "swap_select_self")
+    {
+        if(owner !== 0)
+        { 
+            return; 
+        }
+        let pTile = tile;
+        let eTile = swapTarget;
+        isGameOver = true; 
+        pTile.setDepth(50000);
+        eTile.setDepth(50000);
+        const pO = { x: pTile.x, y: pTile.y };
+        const eO = { x: eTile.x, y: eTile.y };
+        
+        scene.tweens.add(
+        {
+            targets: [pTile, eTile],
+            x: '+=3',
+            yoyo: true,
+            repeat: 5,
+            duration: 50,
+            onComplete: () => 
+            {
+                if (sfxSwap) 
+                {
+                    sfxSwap.play();
+                }
+                scene.tweens.add(
+                {
+                    targets: [pTile, eTile],
+                    x: 640,
+                    y: 360,
+                    scale: 1.5,
+                    duration: 600,
+                    ease: 'Cubic.easeInOut',
+                    onComplete: () => 
+                    {
+                        let tempV = pTile.val;
+                        pTile.val = eTile.val;
+                        eTile.val = tempV;
+                        if(pTile.txt) 
+                        {
+                            pTile.txt.setText(pTile.val);
+                        }
+                        if(eTile.txt) 
+                        {
+                            eTile.txt.setText(eTile.val);
+                        }
+                        
+                        const updateColor = (t) => 
+                        {
+                            let c = '#000';
+                            const v = t.val;
+                            if (v.includes('萬')) c = '#d00';
+                            else if (v.includes('條')) c = '#080';
+                            else if (v.includes('筒')) c = '#00b';
+                            else if (FLOWERS.includes(v)) c = '#ff99cc';
+                            if (t.txt) t.txt.setColor(c);
+                        };
+                        updateColor(pTile);
+                        updateColor(eTile);
+
+                        scene.tweens.add({ targets: pTile, x: pO.x, y: pO.y, scale: 1, duration: 600 });
+                        scene.tweens.add(
+                        {
+                            targets: eTile, x: eO.x, y: eO.y, scale: 1, duration: 600,
+                            onComplete: () => 
+                            {
+                                eTile.face.setAlpha(1);
+                                pTile.setDepth(0);
+                                eTile.setDepth(0);
+                                scene.time.delayedCall(500, () => 
+                                { 
+                                    showTalk(scene, victimIdx, "欸！？妳偷牌！！"); 
+                                });
+                                skillMode = null;
+                                swapTarget = null;
+                                isGameOver = false; 
+                                players.forEach(g => 
+                                { 
+                                    if(g) updateListenGlow(scene, g); 
+                                });
+                                
+                                let sCount = persistedScores.filter(s => s > 0).length;
+                                let winLineGoal = (sCount === 2) ? 2 : 1;
+                                if(getBingoLines(players[0]) >= winLineGoal) 
+                                {
+                                    settleScores(scene, 0, turnIndex);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+}
+
+// --- 抽牌後處理核心 ---
+function handleDrawLogic(scene, drawnTile) 
+{
+    if (isGameOver) 
+    {
+        return;
+    }
+    centerTiles.forEach(tile => 
+    { 
+        if (tile.active && tile.revealOverlay) 
+        {
+            tile.revealOverlay.setAlpha(0); 
+        }
+    });
+    
+    remainingText.setText(`剩餘: ${tilePool.length}`);
+    infoText.setText(`抽到了：${drawnTile}`);
+    
+    updateDrawnVisual(drawnTile);
+
+    const isFlower = FLOWERS.includes(drawnTile);
+    let winnerIdx = -1;
+    
+    players.forEach((grid, pIdx) => 
+    {
+        if(grid) 
+        {
+            grid.forEach(row => 
+            {
+                row.forEach(cell => 
+                { 
+                    if ((isFlower ? FLOWERS.includes(cell.val) : (cell.val === drawnTile)) && !cell.isMarked) 
+                    {
+                        markCell(scene, cell, pIdx, (turnIndex === 0 ? 2 : 1));
+                    }
+                });
+            });
+            
+            updateListenGlow(scene, grid);
+            
+            let sCount = persistedScores.filter(s => s > 0).length;
+            let goal = (sCount === 2) ? 2 : 1;
+            
+            if (getBingoLines(grid) >= goal && winnerIdx === -1) 
+            {
+                winnerIdx = pIdx;
+            }
+        }
+    });
+
+    if (winnerIdx !== -1) 
+    { 
+        if(sfxWin) sfxWin.play(); 
+        const winPos = { x: players[winnerIdx].avatarObj.x, y: players[winnerIdx].avatarObj.y };
+        createFirework(scene, 640, 360);
+        createFirework(scene, winPos.x, winPos.y);
+        settleScores(scene, winnerIdx, turnIndex); 
+    } 
+    else if (tilePool.length === 0) 
+    { 
+        showDrawGame(scene); 
+    } 
+    else 
+    { 
+        do 
+        { 
+            turnIndex = (turnIndex + 1) % 4; 
+        } while (persistedScores[turnIndex] < 1);
+        
+        updateTurnDisplay(scene); 
+    }
+}
+
+// --- AI 對手行為流程 (徹底修復修復：絕對抽牌) ---
+function updateTurnDisplay(scene) 
+{
+    // 如果該玩家破產，跳到下一位
+    if (persistedScores[turnIndex] < 1) 
+    { 
+        turnIndex = (turnIndex + 1) % 4; 
+        updateTurnDisplay(scene); 
+        return; 
+    }
+    
+    turnText.setText(`輪到：${NAMES[turnIndex]}`);
+    updateSPUI();
+    
+    // 如果是電腦玩家
+    if (turnIndex !== 0) 
+    {
+        // 電腦抽牌前機率對話
+        if (Math.random() < 0.25) 
+        {
+            let pool = (turnIndex === 1) ? QUIPS_GENERIC.concat(QUIPS_ZHANG) : QUIPS_GENERIC.concat(QUIPS_AUNTIES);
+            showTalk(scene, turnIndex, Phaser.Utils.Array.GetRandom(pool));
+        }
+
+        // 電腦思考時間
+        scene.time.delayedCall(1200, () => 
+        {
+            if (isGameOver) 
+            {
+                return;
+            }
+            
+            // 重要：過濾畫面上活著的牌物件
+            let actives = centerTiles.filter(t => t.active);
+            
+            if (actives.length > 0) 
+            {
+                // 隨機選取
+                let target = Phaser.Utils.Array.GetRandom(actives);
+                const v = target.val; 
+                
+                // 邏輯池同步刪除
+                const idx = tilePool.indexOf(v);
+                if(idx > -1) 
+                {
+                    tilePool.splice(idx, 1);
+                }
+                
+                // 播放抽牌聲並摧毀
+                if(sfxDraw) 
+                {
+                    sfxDraw.play();
+                }
+                
+                target.destroy(); 
+                
+                // 執行抽牌後置邏輯
+                handleDrawLogic(scene, v);
+            } 
+            else 
+            {
+                // 容錯邏輯：如果畫面上竟然沒牌了，跳過
+                turnIndex = (turnIndex + 1) % 4;
+                updateTurnDisplay(scene);
+            }
+        });
+    }
+}
+
+function markCell(scene, cell, pIdx, recovery) 
+{
+    cell.isMarked = true;
+    if (pIdx === 0 && sfxMark) 
+    {
+        sfxMark.play();
+    }
+    if (pIdx === 0) 
+    {
+        spiritualPower = Math.min(100, spiritualPower + recovery);
+        updateSPUI();
+    }
+    cell.face.clear();
+    cell.face.fillStyle(0xffd700, 1);
+    cell.face.fillRoundedRect(-17.5, -23, 35, 46, 4);
+    if(cell.txt) 
+    {
+        cell.txt.setColor('#000');
+    }
+}
+
+function drawCenterPile(scene) 
+{
+    centerTiles = [];
+    let sCount = persistedScores.filter(s => s > 0).length;
+    
+    // 命運之輪寬版化 (29張)
+    let tilesPerRow = (sCount === 2) ? 29 : 22;
+    let offsetX = (tilesPerRow === 29) ? 14 : 11;
+
+    for (let i = 0; i < tilePool.length; i++) 
+    {
+        let x = 640 + (i % tilesPerRow - offsetX) * 16; 
+        let y = 375 + (Math.floor(i / tilesPerRow)) * 42;
+        
+        let tile = createStyledTile(scene, x, y, tilePool[i], true);
+        tile.removeAllListeners("pointerdown");
+        
+        // 人類玩家點擊抽牌監聽
+        tile.on('pointerdown', () => 
+        { 
+            if(!isGameOver && turnIndex === 0 && skillMode === null) 
+            { 
+                const v = tile.val; 
+                const idx = tilePool.indexOf(v); 
+                if(idx > -1) 
+                {
+                    tilePool.splice(idx, 1); 
+                }
+                if(sfxDraw) 
+                {
+                    sfxDraw.play(); 
+                }
+                tile.destroy(); 
+                handleDrawLogic(scene, v); 
+            } 
+        });
+        centerTiles.push(tile);
+    }
+}
+
+function createPlayerProfile(scene, l) 
+{
+    const avatar = scene.add.image(l.avatarX, l.avatarY, l.img).setInteractive({ useHandCursor: true });
+    avatar.setScale(150 / avatar.width);
+    players[l.id].avatarObj = avatar;
+    
+    if (l.id === 0) 
+    {
+        avatar.on('pointerdown', () => 
+        {
+            secretClickCount++;
+            if(secretClickCount >= 5 && !secretUnlocked)
+            {
+                secretUnlocked = true;
+                updateSPUI();
+                showTalk(scene, 0, "哎呀！被發現了～");
+            }
+        });
+    }
+    players[l.id].scoreDisplay = scene.add.text(l.avatarX, l.avatarY + 70, `${persistedScores[l.id]}`, 
+    { 
+        fontSize: '20px', 
+        color: '#0f0', 
+        fontStyle: 'bold', 
+        stroke: '#000', 
+        strokeThickness: 3 
+    }).setOrigin(0.5);
+}
+
+function createGrid(scene, l) 
+{
+    let grid = []; 
+    for (let r = 0; r < 5; r++) 
+    { 
+        grid[r] = []; 
+        for (let c = 0; c < 5; c++) 
+        { 
+            let v = tilePool.pop(); 
+            let tile = createStyledTile(scene, l.x + (c - 2) * 40, l.y + (r - 2) * 40, v); 
+            tile.isMarked = false; 
+            grid[r][c] = tile; 
+        } 
+    }
+    return grid;
+}
+
+function settleScores(scene, winnerIdx, drawerIdx) 
+{
+    isGameOver = true; 
+    if (winnerIdx === drawerIdx) 
+    {
+        for(let i = 0; i < 4; i++) 
+        { 
+            if (i !== winnerIdx && persistedScores[i] > 0) 
+            { 
+                let penalty = countUnmarked(i); 
+                persistedScores[i] -= penalty; 
+                persistedScores[winnerIdx] += penalty; 
+            } 
+        }
+    } 
+    else 
+    {
+        let penalty = countUnmarked(drawerIdx); 
+        persistedScores[drawerIdx] -= penalty; 
+        persistedScores[winnerIdx] += penalty;
+    }
+    
+    try 
+    { 
+        localStorage.setItem("ahChenSave", JSON.stringify(persistedScores)); 
+    } 
+    catch(e) {}
+    
+    showTalk(scene, winnerIdx, "哈哈！我胡啦！");
+    
+    scene.time.delayedCall(1500, () => 
+    {
+        let koSeq = [];
+        for(let i = 0; i < 4; i++)
+        { 
+            if(persistedScores[i] < 1 && activePlayerFlags[i] === 1) 
+            { 
+                koSeq.push(i); 
+                activePlayerFlags[i] = 0; 
+            } 
+        }
+        if(koSeq.length > 0)
+        { 
+            let nextKO = () => 
+            { 
+                if(koSeq.length > 0) 
+                { 
+                    triggerKO(scene, koSeq.shift(), nextKO); 
+                } 
+                else 
+                { 
+                    checkFinalVictory(scene, winnerIdx); 
+                } 
+            }; 
+            nextKO(); 
+        } 
+        else 
+        { 
+            checkFinalVictory(scene, winnerIdx); 
+        }
+    });
+}
+
+function checkFinalVictory(scene, winnerIdx) 
+{
+    let survivors = 0;
+    for (let i = 1; i < 4; i++) 
+    { 
+        if (persistedScores[i] > 0) survivors++; 
+    }
+    if (survivors === 0 && persistedScores[0] > 0) 
+    { 
+        showGrandVictory(scene); 
+    } 
+    else 
+    { 
+        // winnerIdx 是當前贏家的編號 (0-4)
+        // turnIndex 是當下抽牌人的編號 (0-4)
+        showEndGame(scene, winnerIdx, turnIndex);
+    }
+}
+
+function showGrandVictory(scene) {
+    isGameOver = true;
+    
+    // 1. 強力清場：隱藏不必要的 UI
+    chatBubble.setAlpha(0);
+    if (tooltipBox) tooltipBox.setAlpha(0);
+    
+    // 2. 震撼閃白開場 (瞬間亮起再退去)
+    const flash = scene.add.rectangle(640, 360, 1280, 720, 0xffffff)
+        .setDepth(4000000)
+        .setAlpha(0);
+    
+    scene.tweens.add({
+        targets: flash,
+        alpha: 1,
+        duration: 100,
+        yoyo: true,
+        onComplete: () => flash.destroy()
+    });
+
+    // 3. 建立勝利背景底色 (深色漸層感，取代影片)
+    const bgOverlay = scene.add.rectangle(640, 360, 1280, 720, 0x000000, 0.8)
+        .setDepth(2000000)
+        .setAlpha(0);
+    scene.tweens.add({ targets: bgOverlay, alpha: 1, duration: 500 });
+
+    // 4. 核心文字：【全 場 制 霸】
+    const title = scene.add.text(640, 300, "全 場 制 霸", { 
+        fontSize: '120px', 
+        color: '#ffd700', 
+        fontStyle: 'bold', 
+        stroke: '#ffffff', 
+        strokeThickness: 15,
+        shadow: { offsetX: 0, offsetY: 0, color: '#ffcc00', blur: 30, fill: true }
+    }).setOrigin(0.5).setDepth(2000005).setScale(5).setAlpha(0);
+
+    // 文字摔落震動效果
+    scene.tweens.add({
+        targets: title,
+        scale: 1,
+        alpha: 1,
+        duration: 500,
+        ease: 'Back.easeOut',
+        onComplete: () => {
+            scene.cameras.main.shake(400, 0.015); // 落地重震
+        }
+    });
+
+    // 5. 分數資訊
+    const scoreText = scene.add.text(640, 450, `阿晨晨獲得最終勝利！\n最終得分：${persistedScores[0]}`, { 
+        fontSize: '42px', 
+        color: '#ffffff', 
+        fontStyle: 'bold', 
+        align: 'center', 
+        stroke: '#000', 
+        strokeThickness: 8,
+        lineSpacing: 15
+    }).setOrigin(0.5).setDepth(2000005).setAlpha(0);
+
+    scene.tweens.add({ 
+        targets: scoreText, 
+        alpha: 1, 
+        y: 430, // 稍微向上飄入
+        duration: 800, 
+        delay: 600 
+    });
+
+    // 6. 【強化煙火嘉年華】
+    // 增加不同層次的煙火，讓畫面不單調
+    for (let i = 0; i < 50; i++) { 
+        scene.time.delayedCall(i * 100 + 300, () => { 
+            const x = Phaser.Math.Between(100, 1180);
+            const y = Phaser.Math.Between(100, 600);
+            createFirework(scene, x, y); 
+            
+            // 每隔幾發煙火就輕微震動螢幕
+            if (i % 5 === 0) scene.cameras.main.shake(100, 0.002);
+        }); 
+    }
+
+    // 7. 【重置提示】
+    const resetHint = scene.add.text(640, 620, "—— 點擊畫面重新開始傳說 ——", { 
+        fontSize: '26px', 
+        color: '#ffd700', 
+        fontStyle: 'bold', 
+        backgroundColor: '#000000aa', 
+        padding: { x: 20, y: 10 }
+    }).setOrigin(0.5).setDepth(3000000).setAlpha(0);
+
+    scene.tweens.add({ targets: resetHint, alpha: 1, duration: 1000, delay: 1500 });
+    scene.tweens.add({ targets: resetHint, alpha: 0.4, duration: 800, yoyo: true, loop: -1 });
+
+    // 8. 【點擊重啟邏輯】
+    scene.input.once('pointerdown', () => { 
+        scene.cameras.main.fadeOut(1000, 0, 0, 0);
+        scene.cameras.main.once('camerafadeoutcomplete', () => {
+            localStorage.removeItem("ahChenSave"); 
+            window.location.reload(); 
+        });
+    });
+}
+
+function countUnmarked(pIdx) 
+{ 
+    if(!players[pIdx]) return 0; 
+    let count = 0; 
+    players[pIdx].forEach(row => 
+    { 
+        row.forEach(tile => 
+        { 
+            if (!tile.isMarked) count++; 
+        }); 
+    }); 
+    return count; 
+}
+
+function showEndGame(scene, winnerIdx, drawerIdx, isChallengeTrigger = false) {
+    const winnerName = NAMES[winnerIdx];
+    const drawerName = NAMES[drawerIdx];
+    
+    // 1. 建立背景遮罩
+    const mask = scene.add.rectangle(640, 360, 1280, 720, 0x000000, 0.85).setDepth(1e6);
+    
+    // 2. 判斷胡牌類型
+    let winType = "";
+    let typeColor = "#ffffff";
+    
+    if (winnerIdx === drawerIdx) {
+        winType = "【 自 摸 】";
+        typeColor = "#ff55ff"; // 自摸用粉紫色
+    } else {
+        winType = `【 放 炮 】 ( 助攻：${drawerName} )`;
+        typeColor = "#ff4444"; // 放炮用紅色警告色
+    }
+
+    // 3. 顯示主勝者標題
+    const title = scene.add.text(640, 200, `${winnerName} 獲勝!`, {
+        fontSize: '80px', color: '#ffd700', fontStyle: 'bold',
+        stroke: '#ffffff', strokeThickness: 6,
+        shadow: { offsetX: 3, offsetY: 3, color: '#000', blur: 5, fill: true }
+    }).setOrigin(0.5).setDepth(1e6 + 1);
+
+    // 4. 顯示胡牌詳情 (自摸/放炮)
+    const detail = scene.add.text(640, 290, winType, {
+        fontSize: '32px', color: typeColor, fontStyle: 'bold',
+        backgroundColor: '#222222', padding: { x: 20, y: 5 }
+    }).setOrigin(0.5).setDepth(1e6 + 1);
+
+    // 5. 分數排行榜
+    let scoreBoardText = "——— 當前各家總分 ———\n\n";
+    NAMES.forEach((n, i) => {
+        if (persistedScores[i] > 0 || i === 0) {
+            const isWinner = (i === winnerIdx) ? " ★" : "";
+            scoreBoardText += `${n}：${Math.max(0, persistedScores[i])}${isWinner}    `;
+            if (i % 2 === 1) scoreBoardText += "\n";
+        }
+    });
+
+    const board = scene.add.text(640, 430, scoreBoardText, {
+        fontSize: '24px', color: '#00ff00', fontStyle: 'bold', align: 'center', lineSpacing: 10
+    }).setOrigin(0.5).setDepth(1e6 + 1);
+
+    // 6. 底部引導 (支援 LV4 轉場判定)
+    let promptStr = isChallengeTrigger ? "！ 發現隱藏挑戰：守護者 妍妍 ！" : "點擊畫面進入下一局";
+    const nextBtn = scene.add.text(640, 580, promptStr, {
+        fontSize: '26px', color: isChallengeTrigger ? '#ff00ff' : '#ffffff', fontStyle: 'bold'
+    }).setOrigin(0.5).setDepth(1e6 + 1);
+
+    // 閃爍引導
+    scene.tweens.add({ targets: nextBtn, alpha: 0.4, duration: 600, yoyo: true, loop: -1 });
+
+    // 7. 點擊重啟邏輯
+    scene.input.once('pointerdown', () => {
+        if (isChallengeTrigger) {
+            gameLevelState = 4;
+            persistedScores[4] = 50; // 妍妍初始分數
+            [1, 2, 3].forEach(i => activePlayerFlags[i] = 0); // 關閉長輩
+            activePlayerFlags[4] = 1; // 開啟妍妍
+            localStorage.setItem("ahChenSave", JSON.stringify(persistedScores));
+        }
+        scene.scene.restart();
+    });
+}
+
+function getBingoLines(grid) {
+    if (!grid) return 0;
+    const ok = c => c.isMarked && !c.isBroken; // 判定單格是否有效
+    const range = [0, 1, 2, 3, 4];
+    
+    // 收集所有可能的連線：5橫 + 5縱 + 2斜 = 12條線
+    const allLines = [
+        ...grid, // 5條橫線
+        ...range.map(c => grid.map(r => r[c])), // 5條縱線
+        range.map(i => grid[i][i]), // 左上到右下斜線
+        range.map(i => grid[i][4 - i]) // 右上到左下斜線
+    ];
+
+    // 過濾出每一格都符合 ok 條件的線，並回傳數量
+    return allLines.filter(line => line.every(ok)).length;
+}
+
+function showDrawGame(scene) {
+    isGameOver = true;
+    // 1. 建立黑色半透明遮罩，營造落幕感
+    const mask = scene.add.rectangle(640, 360, 1280, 720, 0x000000, 0.7).setDepth(1e6).setAlpha(0);
+    scene.tweens.add({ targets: mask, alpha: 1, duration: 500 });
+
+    // 2. 建立主標題：灰銀色調 + 厚重描邊 + 外部發光
+    const title = scene.add.text(640, 300, "流 局", {
+        fontSize: '120px', color: '#cccccc', fontStyle: 'bold',
+        stroke: '#444444', strokeThickness: 12,
+        shadow: { offsetX: 0, offsetY: 0, color: '#000', blur: 20, fill: true }
+    }).setOrigin(0.5).setDepth(1e6 + 1).setScale(2).setAlpha(0);
+
+    // 3. 建立副標題與操作提示
+    const sub = scene.add.text(640, 430, "牌池燃盡，勝負未分...", { fontSize: '28px', color: '#999999', fontStyle: 'italic' }).setOrigin(0.5).setDepth(1e6 + 1).setAlpha(0);
+    const hint = scene.add.text(640, 560, "—— 點擊任意位置重啟對局 ——", { fontSize: '20px', color: '#ffffff' }).setOrigin(0.5).setDepth(1e6 + 1).setAlpha(0);
+
+    // 4. 動態演出組合
+    scene.tweens.add({ targets: title, scale: 1, alpha: 1, duration: 600, ease: 'Back.easeOut' });
+    scene.tweens.add({ targets: [sub, hint], alpha: 1, duration: 800, delay: 400 });
+    scene.tweens.add({ targets: hint, alpha: 0.4, duration: 600, yoyo: true, loop: -1 }); // 呼吸燈提示
+
+    // 5. 點擊重啟
+    scene.input.once('pointerdown', () => {
+        scene.cameras.main.fadeOut(500, 0, 0, 0, (cam, pct) => { if (pct === 1) scene.scene.restart(); });
+    });
+}
+
+function updateSPUI() 
+{
+    if (spDisplay) 
+    {
+        spDisplay.setText(`SP: ${Math.floor(spiritualPower)}`);
+    }
+    if (magicBtn) 
+    {
+        magicBtn.setAlpha(turnIndex === 0 && spiritualPower >= 20 && !skillCD.magic ? 1 : 0.3);
+    }
+    if (swapBtn) 
+    {
+        swapBtn.setAlpha(turnIndex === 0 && spiritualPower >= 30 && !skillCD.swap ? 1 : 0.3);
+    }
+    if (unknownBtn) 
+    {
+        unknownBtn.setAlpha(turnIndex === 0 && spiritualPower >= 50 && !skillCD.unknown ? 1 : 0.3);
+    }
+    if (secretBtn && secretUnlocked) 
+    { 
+        secretBtn.setVisible(true); 
+        secretBtn.setAlpha(turnIndex === 0 && !skillCD.secret ? 1 : 0.3); 
+    }
+}
+
+function updateListenGlow(scene, grid) 
+{
+    let listenTiles = new Set(); 
+    let lines = [];
+    for (let i = 0; i < 5; i++) 
+    { 
+        let r = []; 
+        let c = []; 
+        for(let j = 0; j < 5; j++) 
+        { 
+            r.push(grid[i][j]); 
+            c.push(grid[j][i]); 
+        } 
+        lines.push(r, c); 
+    }
+    let d1 = []; 
+    let d2 = []; 
+    for(let i = 0; i < 5; i++) 
+    { 
+        d1.push(grid[i][i]); 
+        d2.push(grid[i][4 - i]); 
+    } 
+    lines.push(d1, d2);
+    
+    lines.forEach(line => 
+    { 
+        if (line.filter(c => c.isMarked && !c.isBroken).length === 4) 
+        {
+            line.forEach(c => 
+            { 
+                if (!c.isMarked) 
+                {
+                    listenTiles.add(c); 
+                }
+            }); 
+        }
+    });
+    
+    grid.forEach(row => 
+    {
+        row.forEach(cell => 
+        {
+            if (cell.isMarked) 
+            { 
+                if (cell.glowFX) 
+                { 
+                    cell.face.postFX.clear(); 
+                    cell.glowFX = null; 
+                } 
+                return; 
+            } 
+            if (listenTiles.has(cell)) 
+            { 
+                const avail = FLOWERS.includes(cell.val) ? tilePool.some(t => FLOWERS.includes(t)) : tilePool.includes(cell.val); 
+                if (avail) 
+                { 
+                    if (!cell.glowFX) 
+                    { 
+                        cell.glowFX = cell.face.postFX.addGlow(0xffd700, 2, 0); 
+                        scene.tweens.add({ targets: cell.glowFX, outerStrength: 6, duration: 600, yoyo: true, loop: -1 }); 
+                    } 
+                } 
+                else 
+                { 
+                    if (cell.glowFX) 
+                    { 
+                        cell.face.postFX.clear(); 
+                        cell.glowFX = null; 
+                    } 
+                    cell.face.setAlpha(0.4); 
+                } 
+            } 
+            else 
+            { 
+                if (cell.glowFX) 
+                { 
+                    cell.face.postFX.clear(); 
+                    cell.glowFX = null; 
+                } 
+                cell.face.setAlpha(1); 
+            } 
+        });
+    });
+}
+
+function createStyledTile(scene, x, y, val, isHidden = false) 
+{
+    const container = scene.add.container(x, y);
+    const base = scene.add.graphics();
+    base.fillStyle(0x004400, 1);
+    base.fillRoundedRect(-15.5, -21, 31, 42, 4);
+    
+    const face = scene.add.graphics();
+    face.fillStyle(0xfdfdfd, 1);
+    face.lineStyle(1, 0xddd);
+    face.fillRoundedRect(-17.5, -23, 35, 46, 4);
+    face.strokeRoundedRect(-17.5, -23, 35, 46, 4);
+    
+    container.add(base);
+    container.add(face);
+    
+    let rev = scene.add.graphics();
+    rev.setAlpha(0); 
+    container.add(rev); 
+    container.revealOverlay = rev;
+    
+    if (!isHidden) 
+    {
+        let color = '#000'; 
+        if (val.includes('萬')) 
+        {
+            color = '#d00'; 
+        }
+        else if (val.includes('條')) 
+        {
+            color = '#080'; 
+        }
+        else if (val.includes('筒')) 
+        {
+            color = '#00b'; 
+        }
+        else if (FLOWERS.includes(val)) 
+        {
+            color = '#ff99cc'; 
+        }
+        const txt = scene.add.text(0, 0, val, 
+        { 
+            fontSize: '16px', 
+            color: color, 
+            fontStyle: 'bold' 
+        }); 
+        txt.setOrigin(0.5); 
+        container.add(txt); 
+        container.txt = txt;
+    } 
+    else 
+    { 
+        const qtxt = scene.add.text(0, 0, "?", 
+        { 
+            fontSize: '20px', 
+            color: '#999' 
+        }); 
+        qtxt.setOrigin(0.5); 
+        container.add(qtxt); 
+    }
+    
+    container.face = face; 
+    container.val = val; 
+    container.isBroken = false;
+    container.setInteractive(new Phaser.Geom.Rectangle(-17.5, -23, 35, 46), Phaser.Geom.Rectangle.Contains);
+    container.on("pointerdown", () => 
+    { 
+        handleTileClick(scene, container); 
+    });
+    return container;
+}
+
+function initGame(scene) 
+{
+    isGameOver = false; 
+    turnIndex = 0; 
+    players = []; 
+    centerTiles = []; 
+    skillMode = null; 
+    skillCD = 
+    { 
+        magic: false, 
+        swap: false, 
+        unknown: false, 
+        secret: false 
+    }; 
+    tilePool = []; 
+    secretClickCount = 0; 
+    secretUnlocked = false;
+
+    let sCount = persistedScores.filter(s => s > 0).length;
+    
+    // 全場胡牌結束判定
+    if (sCount === 1 && !isFirstTimeBoot) 
+    { 
+        showGrandVictory(scene); 
+        return; 
+    }
+
+    // --- 背景與音樂動態切換 ---
+    if (!isFirstTimeBoot) 
+    {
+        switchBGM(scene);
+        if (sCount === 3) 
+        {
+            tableBgSprite.setTexture('bg_lv2');
+        } 
+        else if (sCount === 2) 
+        {
+            tableBgSprite.setTexture('bg_lv3');
+        } 
+        else 
+        {
+            tableBgSprite.setTexture('table_bg');
+        }
+    }
+
+    // 建立基礎數字牌 (1-9 萬筒條 * 4)
+    ["萬", "筒", "條"].forEach(s => 
+    { 
+        for(let n = 1; n <= 9; n++) 
+        {
+            for(let i = 0; i < 4; i++) 
+            {
+                tilePool.push(n + s); 
+            }
+        }
+    });
+    
+    let stageStr = "一般模式"; 
+    let condStr = "獲勝條件：連一直線贏";
+
+    if (sCount === 4) 
+    {
+        WINDS.forEach(h => 
+        { 
+            for(let i = 0; i < 4; i++) tilePool.push(h); 
+        });
+        DRAGONS.forEach(h => 
+        { 
+            for(let i = 0; i < 4; i++) tilePool.push(h); 
+        });
+        FLOWERS.forEach(f => 
+        {
+            tilePool.push(f); 
+        });
+    } 
+    else if (sCount === 3) 
+    {
+        stageStr = "三國爭霸"; 
+        condStr = "獲勝條件：刪除花牌及風牌，連一直線贏";
+        DRAGONS.forEach(h => 
+        { 
+            for(let i = 0; i < 4; i++) tilePool.push(h); 
+        });
+    } 
+    else if (sCount === 2) 
+    {
+        stageStr = "命運之輪"; 
+        condStr = "獲勝條件：刪除花牌及字牌，連二直線贏";
+    }
+
+    Phaser.Utils.Array.Shuffle(tilePool);
+    
+    // UI 文字佈置
+    stageTitleText = scene.add.text(40, 40, stageStr, 
+    { 
+        fontSize: '32px', 
+        color: '#00ffff', 
+        fontStyle: 'bold', 
+        stroke: '#000', 
+        strokeThickness: 5 
+    });
+    
+    victoryConditionText = scene.add.text(40, 85, condStr, 
+    { 
+        fontSize: '20px', 
+        color: '#ffd700', 
+        fontStyle: 'bold', 
+        stroke: '#000', 
+        strokeThickness: 3 
+    });
+
+    const layouts = 
+    [
+        { id: 0, x: 640, y: 580, avatarX: 825, avatarY: 610, img: 'p1_avatar' }, 
+        { id: 1, x: 310, y: 300, avatarX: 90, avatarY: 300, img: 'p2_avatar' }, 
+        { id: 2, x: 560, y: 140, avatarX: 745, avatarY: 120, img: 'p3_avatar' }, 
+        { id: 3, x: 970, y: 300, avatarX: 1190, avatarY: 300, img: 'p4_avatar' }  
+    ];
+
+    layouts.forEach(l => 
+    { 
+        if (persistedScores[l.id] > 0) 
+        { 
+            players[l.id] = createGrid(scene, l); 
+            createPlayerProfile(scene, l); 
+        } 
+        else 
+        { 
+            players[l.id] = null; 
+            activePlayerFlags[l.id] = 0; 
+        } 
+    });
+
+    drawCenterPile(scene); 
+    createItemBar(scene); 
+    createFullscreenBtn(scene);
+    
+    turnText = scene.add.text(640, 310, "輪到：阿晨晨", 
+    { 
+        fontSize: '28px', 
+        color: '#ffd700', 
+        fontStyle: 'bold', 
+        stroke: '#000', 
+        strokeThickness: 5 
+    });
+    turnText.setOrigin(0.5);
+    
+    drawnTileDisplayUI = createDrawnTileDisplay(scene, 0, 0); 
+    drawnTileDisplayUI.setVisible(false);
+    
+    infoText = scene.add.text(640, 465, "請點擊牌堆抽牌", 
+    { 
+        fontSize: '20px', 
+        color: '#ffffff' 
+    });
+    infoText.setOrigin(0.5);
+    
+    remainingText = scene.add.text(1150, 680, `剩餘: ${tilePool.length}`, 
+    { 
+        fontSize: '18px', 
+        color: '#00ff00' 
+    });
+    remainingText.setOrigin(0.5);
+}
+</script>
+</body>
+</html>
